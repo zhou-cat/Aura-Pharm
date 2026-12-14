@@ -1,101 +1,106 @@
-"""Clean, validate, and enrich the bronze tables into the silver layer.
+"""Step 4: read the raw (bronze) files, set data types, clean them, and write Iceberg tables.
 
-    spark-submit /home/iceberg/jobs/bronze_to_silver.py
+    spark-submit --master "local[4]" --driver-memory 2g jobs/bronze_to_silver.py
 
-silver.users                users plus valid_email and full_name
-silver.items                negative prices clamped to 0, categories upper-cased
-silver.purchases_enriched   purchases joined with users and items, plus totals and date parts
-silver.pageviews_by_items   product page views with the item id parsed from the URL
+The cleaning rules live in two other files:
+    clean_mongo.py   drug labels (MongoDB)
+    clean_other.py   Postgres tables and prescribers (placeholder for now)
+
+Each silver table is replaced on every run, so this is safe to run again.
 """
-
+import json
+import boto3
 from pyspark.sql import SparkSession
-from pyspark.sql.functions import coalesce, col, concat_ws, hour, lit, regexp_extract, to_date, upper, when
 
-# Basic shape check: something@domain.tld
-EMAIL_REGEX = r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$"
-# Product pages look like /products/42; everything else (/, /cart, ...) is dropped.
-ITEM_PAGE_REGEX = r"^/([^/]+)/(\d+)$"
+import clean_mongo
+import clean_other
+
+BUCKET = "warehouse"
+PATH = "s3a://warehouse/raw"
+
+# ------------------------------------------------------------------ data types
+# Columns are in the same order as in the raw files. Codes such as ndc and plan_id are
+# STRING because an INT would lose their leading zeros. Money is DECIMAL so it stays exact.
+# The drug label types are in clean_mongo.DRUG_SCHEMA.
+
+spark = SparkSession.builder.appName("bronze-to-silver").getOrCreate()
+spark.sparkContext.setLogLevel("ERROR")
+
+#iterate thru raw folder to go thru all datasets. 
+# raw = keep_newest(spark.read.schema(DRUG_SCHEMA).json("s3a://warehouse/raw/drug_labels/*/")) 
+
+# --------------------------------------------------------------- read and write
+def latest_raw(dataset):
+    """Return (path, row count) of the newest raw folder that has a manifest."""
+    s3 = boto3.client("s3")
+    keys = [
+        obj["Key"]
+        for page in s3.get_paginator("list_objects_v2").paginate(Bucket=BUCKET, Prefix=f"raw/{dataset}/")
+        for obj in page.get("Contents", [])
+        if obj["Key"].endswith("/_manifest.json")
+    ]
+    if not keys:
+        raise SystemExit(f"No complete raw folder for {dataset}; run extract_to_bronze.py first")
+    key = max(keys)
+    manifest = json.loads(s3.get_object(Bucket=BUCKET, Key=key)["Body"].read())
+    return f"s3a://{BUCKET}/{key.removesuffix('_manifest.json')}", manifest["loaded_count"]
 
 
-def write(df, table):
-    # Replace only the partitions this run produced; Iceberg keeps the old
-    # files reachable through earlier snapshots.
-    df.writeTo(table).overwritePartitions()
-    print(f"{table}: {df.sparkSession.table(table).count()} rows")
+def check_count(dataset, raw, expected):
+    """Stop if Spark did not read the number of rows that Step 3 saved."""
+    count = raw.count()
+    if count != expected:
+        raise SystemExit(f"{dataset}: manifest says {expected:,} rows but Spark read {count:,}")
+
+
+def read_csv(dataset):
+    """Reads the CSV data."""
+    path, expected = latest_raw(dataset)
+    raw = spark.read.option("header", True).option("inferSchema", False).csv(path)
+    check_count(dataset, raw, expected)
+    return raw
+
+def read_json():
+    """Reads the JSON data."""
+    path, expected = latest_raw("drug_labels")
+    raw = spark.read.schema(clean_mongo.DRUG_SCHEMA).json(path)
+    check_count("drug_labels", raw, expected)
+    return raw
+
+
+def write_silver(df, table):
+    """Writes the Iceberg table, replaces the previous version."""
+    df.writeTo(f"silver.{table}").using("iceberg").createOrReplace()
+    print(f"[silver] {table}: {spark.table(f'silver.{table}').count():,} rows", flush=True)
+
+
+# ------------------------------------------------------------------- datasets
+def load_json():
+    raw = read_json()
+    labels = clean_mongo.keep_newest(raw)
+    before, after = raw.count(), labels.count()
+    print(f"[silver] drug_labels: removed {before - after:,} older label versions", flush=True)
+
+    write_silver(clean_mongo.flatten_labels(labels), "drug_labels")
+    for table, (child, unique_key) in clean_mongo.explode_labels(labels).items():
+        deduped = child.dropDuplicates(unique_key)
+        print(f"[silver] {table}: removed {child.count() - deduped.count():,} duplicates", flush=True)
+        write_silver(deduped, table)
+
+
+def load_csv():
+    for dataset in CSV_SCHEMAS:
+        write_silver(clean_other.clean(dataset, read_csv(dataset)), dataset)
 
 
 def main():
-    spark = SparkSession.builder.appName("bronze-to-silver").getOrCreate()
-    spark.sparkContext.setLogLevel("WARN")
-
-    users = spark.table("bronze.users")
-    items = spark.table("bronze.items")
-    purchases = spark.table("bronze.purchases")
-    pageviews = spark.table("bronze.pageviews")
-
-    silver_users = users.select(
-        "id", "first_name", "last_name", "email", "created_at", "updated_at",
-        # rlike on a NULL email is NULL; a missing email is not a valid one.
-        coalesce(col("email").rlike(EMAIL_REGEX), lit(False)).alias("valid_email"),
-        concat_ws(" ", "first_name", "last_name").alias("full_name"),
-    )
-
-    silver_items = items.select(
-        "id",
-        "name",
-        upper("category").alias("category"),
-        # The CASE widens the type; cast back to the table's DECIMAL(7,2).
-        when(col("price") < 0, lit(0)).otherwise(col("price")).cast("decimal(7,2)").alias("price"),
-        "inventory",
-        "created_at",
-        "updated_at",
-    )
-
-    p, u, i = purchases.alias("p"), users.alias("u"), items.alias("i")
-    silver_purchases = (
-        p.join(u, col("p.user_id") == col("u.id"), "left")
-        .join(i, col("p.item_id") == col("i.id"), "left")
-        .select(
-            col("p.id"),
-            col("p.user_id"),
-            col("p.item_id"),
-            col("p.quantity"),
-            col("p.purchase_price"),
-            (col("p.quantity") * col("p.purchase_price")).cast("decimal(14,2)").alias("total_price"),
-            col("u.email").alias("user_email"),
-            col("i.name").alias("item_name"),
-            upper(col("i.category")).alias("item_category"),
-            to_date(col("p.created_at")).alias("purchase_date"),
-            hour(col("p.created_at")).alias("purchase_hour"),
-            col("p.created_at"),
-            col("p.updated_at"),
-        )
-    )
-
-    item_views = (
-        pageviews.withColumn("page", regexp_extract("url", ITEM_PAGE_REGEX, 1))
-        .withColumn("item_id", regexp_extract("url", ITEM_PAGE_REGEX, 2))
-        .filter(col("item_id") != "")
-        .withColumn("item_id", col("item_id").cast("bigint"))
-        .alias("v")
-    )
-    silver_pageviews = item_views.join(i, col("v.item_id") == col("i.id"), "left").select(
-        col("v.user_id"),
-        col("v.item_id"),
-        col("v.page"),
-        col("i.name").alias("item_name"),
-        upper(col("i.category")).alias("item_category"),
-        col("v.channel"),
-        col("v.received_at"),
-    )
-
-    write(silver_users, "silver.users")
-    write(silver_items, "silver.items")
-    write(silver_purchases, "silver.purchases_enriched")
-    write(silver_pageviews, "silver.pageviews_by_items")
-
-    spark.stop()
+    spark.sql("CREATE DATABASE IF NOT EXISTS silver LOCATION 's3://warehouse/silver'")
+    load_json()
+    load_csv()
+    print("[silver] done")
 
 
 if __name__ == "__main__":
     main()
+
+
