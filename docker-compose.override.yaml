@@ -56,5 +56,40 @@ services:
       - AWS_ENDPOINT_URL=http://floci:4566
       - MONGO_URI=mongodb://mongouser:mongopw@mongo:27017/?authSource=admin
 
+  # Runs the whole ETL after the source systems are loaded: bronze -> silver -> gold -> checks -> Athena.
+  pipeline:
+    build: spark/
+    container_name: project-pipeline
+    networks:
+      lakehouse_net:
+    depends_on:
+      loadgen:
+        condition: service_completed_successfully
+      spark-iceberg:
+        condition: service_started
+    volumes:
+      - ./jobs:/home/iceberg/jobs
+      - ./init:/opt/init:ro
+    environment:
+      - AWS_ACCESS_KEY_ID=000000000000
+      - AWS_SECRET_ACCESS_KEY=test
+      - AWS_REGION=us-east-1
+      - AWS_DEFAULT_REGION=us-east-1
+      - AWS_ENDPOINT_URL=http://floci:4566
+      - AWS_PAGER=
+      - MONGO_URI=mongodb://mongouser:mongopw@mongo:27017/?authSource=admin
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        /opt/init/01-bootstrap-lake.sh
+        python jobs/extract_to_bronze.py
+        spark-submit --master "local[4]" --driver-memory 2g jobs/bronze_to_silver.py
+        spark-submit --master "local[4]" --driver-memory 2g jobs/intergraton2.py
+        spark-submit --master "local[4]" --driver-memory 2g jobs/validate.py
+        python jobs/athena_queries.py
+        echo "[pipeline] done"
+        
 volumes:
   mongo_data:
