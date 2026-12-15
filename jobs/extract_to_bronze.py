@@ -25,7 +25,7 @@ DB_INSTANCE = "formularynetwork-db"
 DB_NAME = "formularynetwork"
 DB_USER = "etluser"
 DB_PASSWORD = "etlpassword"
-POSTGRES_TABLES = ["formulary", "cost", "plan", "geographic"]
+POSTGRES_TABLES = ["formulary", "cost", "plan"]
 
 PRESCRIBER_BUCKET = "prescriber"
 PRESCRIBER_KEY = "prescribers/prescribers.csv"
@@ -65,7 +65,7 @@ def postgres_endpoint():
     return db["DBInstances"][0]["Endpoint"]
 
 def extract_postgres(prefix):
-    """formulary, cost, plan and geographic as indivual csvs but in one folder."""
+    """formulary, cost, and plan as indivual csvs but in one folder."""
     endpoint = postgres_endpoint()
     total, names = 0, []
     with psycopg.connect(

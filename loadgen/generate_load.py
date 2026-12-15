@@ -1,7 +1,7 @@
 """Create source systems on Floci and populate them with data from files stored in data folder.
 
 Amazon RDS for PostgreSQL instance formularynetwork-db, database formularynetwork:
-formulary,cost, plan, geographic
+formulary,cost, and plan
 
 Amazon S3 bucket prescriber: Upload the prescriber dataset from data/s3/MUP_DPR_RY26_P04_V10_DY24_NPIBN.csv to prescribers/prescribers.csv.
 Safe to rerun: Existing RDS instances are reused, populated database tables are left unchanged, and a non-empty S3 bucket is not overwritten.
@@ -33,8 +33,7 @@ DATA_DIR = Path(__file__).with_name("data")
 POSTGRES_TABLES = {
     "formulary": ("basic drugs formulary file  20241231.txt"),
     "cost": ("beneficiary cost file  20241231.txt"),
-    "plan": ("plan information  20241231.txt"), 
-    "geographic": ("geographic locator file 20241231.txt")
+    "plan": ("plan information  20241231.txt")
 }
 
 def log(message):

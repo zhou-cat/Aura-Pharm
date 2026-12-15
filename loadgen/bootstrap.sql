@@ -1,16 +1,5 @@
 -- Medicare Prescription Drug Plan (PDP) Formulary and Network Database schema, plus a read-only login for the ETL jobs. Runs as the
 -- RDS master user on every loadgen start, so every statement is idempotent.
-CREATE TABLE IF NOT EXISTS geographic
-(
-    county_code       CHAR(5) PRIMARY KEY,
-    statename         VARCHAR(30),
-    county            TEXT,
-    ma_region_code    CHAR(2),
-    ma_region         VARCHAR(150),
-    pdp_region_code   CHAR(2),
-    pdp_region        VARCHAR(150)
-
-);
 
 CREATE TABLE IF NOT EXISTS plan
 (
