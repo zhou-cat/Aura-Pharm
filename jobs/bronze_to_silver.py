@@ -96,20 +96,19 @@ def load_json():
     drop_dupes = clean_mongo.keep_newest(raw)
     before, after = raw.count(), drop_dupes.count()
     print(f"[silver] drug_labels: removed {before - after:,} older label versions", flush=True)
-    cleaned_df = clean_mongo.clean_drugs(drop_dupes)
-    write_silver(cleaned_df, "drug_labels")
+    for table, df in clean_mongo.clean_drugs(drop_dupes).items():
+        write_silver(df, table)
 
 
 def load_csv():
     network_dfs = read_dataset("network")
     prescriber_df = read_dataset("prescribers")["prescribers"]
 
-    network_dfs = {table:clean_csv.clean_df(df) for table, df in network_dfs.items()}
-    prescriber_df = clean_csv.clean_df(prescriber_df)
+    for table, df in network_dfs.items():
+        write_silver(clean_csv.remove_duplicates(clean_csv.clean_df(df), table), table)
 
-    network_df = clean_csv.transform_network(network_dfs)
-    write_silver(network_df, "network")
-    write_silver(prescriber_df, "prescriber")
+    prescriber_df = clean_csv.add_name_keys(clean_csv.clean_df(prescriber_df))
+    write_silver(clean_csv.remove_duplicates(prescriber_df, "prescribers"), "prescribers")
 
 
 def main():

@@ -18,8 +18,11 @@ DRUG_SCHEMA = """id STRING, set_id STRING, version STRING, effective_time STRING
     >"""
 
 def name_to_key(column):
-    """Cleans drug names"""
+    """Cleans drug names: 'Tamsulosin Hcl' -> 'TAMSULOSIN HYDROCHLORIDE'."""
+    key = F.upper(F.col(column))
+    key = F.translate(key, "ÁÀÂÄÃÅÉÈÊËÍÌÎÏÓÒÔÖÕÚÙÛÜÑÇ", "AAAAAAEEEEIIIIOOOOOUUUUNC")  # accents
     key = F.regexp_replace(key, "[^A-Z0-9]+", " ")                # punctuation -> space
+    key = F.regexp_replace(key, r"\bHCL\b", "HYDROCHLORIDE")      # same salt, two spellings
     key = F.regexp_replace(key, r"\b(AND|WITH)\b", " ")           # "A AND B" = "A/B"
     return F.trim(F.regexp_replace(key, " +", " "))
 
@@ -41,6 +44,8 @@ def flatten_labels(raw):
     return raw.select(
         F.col("id").alias("label_id"),
         "set_id",
+        F.array_join("openfda.brand_name", "; ").alias("brand_name"),
+        F.array_join("openfda.generic_name", "; ").alias("generic_name"),
         F.expr("try_cast(version AS decimal(38,0))").alias("version"),
         F.try_to_timestamp(F.substring("effective_time", 1, 8), F.lit("yyyyMMdd")).cast("date").alias("effective_date"),
         F.expr("get(openfda.manufacturer_name, 0)").alias("manufacturer_name"),
@@ -88,10 +93,8 @@ def explode_labels(raw):
     }
 
 def clean_drugs(raw):
-    """Runs all cleaning for the drug_lables dataset"""
-    parent = flatten_labels(raw)
-    print(f"drug_labels (parent): {parent.count():,} rows")
-    parent.where("manufacturer_name IS NOT NULL").show(5, truncate=25)
-    for table, (child, _) in explode_labels(raw).items():
-        print(f"{table} (child): {child.count():,} rows")
-        child.show(5, truncate=40)
+    """Runs all cleaning for the drug_labels dataset. Returns {table name: DataFrame}."""
+    tables = {"drugs": flatten_labels(raw)}
+    for table, (child, unique_key) in explode_labels(raw).items():
+        tables[table] = child.dropDuplicates(unique_key)
+    return tables
