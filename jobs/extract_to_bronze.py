@@ -64,22 +64,32 @@ def postgres_endpoint():
     db = boto3.client("rds").describe_db_instances(DBInstanceIdentifier=DB_INSTANCE)
     return db["DBInstances"][0]["Endpoint"]
 
-
-def extract_postgres(table, prefix):
+def extract_postgres(prefix):
+    """formulary, cost, plan and geographic as indivual csvs but in one folder."""
     endpoint = postgres_endpoint()
-    name = f"{table}.csv"
+    total, names = 0, []
     with psycopg.connect(
         host=endpoint["Address"], port=endpoint["Port"],
         dbname=DB_NAME, user=DB_USER, password=DB_PASSWORD,
-    ) as conn, conn.cursor() as cur, tempfile.NamedTemporaryFile() as f:
-        source_count = cur.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
-        with cur.copy(f"COPY {table} TO STDOUT WITH (FORMAT csv, HEADER true)") as copy:
-            for data in copy:
-                f.write(data)
-        f.flush()
-        s3.upload_file(f.name, BUCKET, prefix + name)
-    return source_count, [name]
-
+    ) as conn:
+        # Reads from a "snapshot" of the database, so that any live changes to the table are not being considered
+        conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+        conn.read_only = True
+        with conn.cursor() as cur:
+            for table in POSTGRES_TABLES:
+                name = f"{table}.csv"
+                # Store the total rows in the database, not just each table
+                total += cur.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+                # Make a temporary file to write each copied chunk to
+                with tempfile.NamedTemporaryFile() as f:
+                    with cur.copy(f"COPY {table} TO STDOUT WITH (FORMAT csv, HEADER true)") as copy:
+                        for data in copy:
+                            f.write(data)
+                    f.flush()
+                    # Upload CSV to S3-> raw/network/<date>/{table}.csv.
+                    s3.upload_file(f.name, BUCKET, prefix + name)
+                names.append(name)
+    return total, names
 
 def extract_mongo(prefix):
     collection = MongoClient(os.environ["MONGO_URI"])["pharma"]["drug_labels"]
@@ -110,13 +120,10 @@ def extract_prescribers(prefix):
 
 # -------------------------------------------------
 datasets = {
-    table: (f"RDS PostgreSQL ({DB_INSTANCE}, table {table})",
-            lambda prefix, table=table: extract_postgres(table, prefix))
-    for table in POSTGRES_TABLES
+    "network": (f"RDS PostgreSQL ({DB_INSTANCE}, tables {', '.join(POSTGRES_TABLES)})",extract_postgres),
+    "drug_labels": ("MongoDB (pharma.drug_labels)", extract_mongo),
+    "prescribers": (f"S3 (s3://{PRESCRIBER_BUCKET}/{PRESCRIBER_KEY})", extract_prescribers),
 }
-datasets["drug_labels"] = ("MongoDB (pharma.drug_labels)", extract_mongo)
-datasets["prescribers"] = (f"S3 (s3://{PRESCRIBER_BUCKET}/{PRESCRIBER_KEY})", extract_prescribers)
-
 
 def load_dataset(dataset):
     """Extract one dataset, check its counts, and write its manifest."""
