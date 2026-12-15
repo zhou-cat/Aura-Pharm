@@ -64,6 +64,7 @@ def postgres_endpoint():
     db = boto3.client("rds").describe_db_instances(DBInstanceIdentifier=DB_INSTANCE)
     return db["DBInstances"][0]["Endpoint"]
 
+
 def extract_postgres(prefix):
     """formulary, cost, and plan as indivual csvs but in one folder."""
     endpoint = postgres_endpoint()
@@ -90,6 +91,7 @@ def extract_postgres(prefix):
                     s3.upload_file(f.name, BUCKET, prefix + name)
                 names.append(name)
     return total, names
+
 
 def extract_mongo(prefix):
     collection = MongoClient(os.environ["MONGO_URI"])["pharma"]["drug_labels"]

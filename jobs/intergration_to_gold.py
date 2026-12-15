@@ -5,8 +5,7 @@ spark.sparkContext.setLogLevel("ERROR")
  
 def view(name, sql):
     spark.sql(sql).createOrReplaceTempView(name)
- 
- 
+
 def save(name, sql):
     spark.sql(sql).coalesce(1).writeTo(f"gold.{name}").using("iceberg").createOrReplace()
     count = spark.table(f"gold.{name}").count()
@@ -15,7 +14,6 @@ def save(name, sql):
 # ---------------------------------------------------------
 # 1. CONNECT PRESCRIBER DRUG NAMES TO OPENFDA LABELS
 # ---------------------------------------------------------
- 
 def build_drug_mapping():
 # Aggregate prescription activity by drug name.
     view("prescriber_drugs", """
@@ -31,7 +29,6 @@ def build_drug_mapping():
  
     # Connect prescriber names to FDA labels.
     # Either the reported drug name or generic name can match.
-
     view("drug_labels", """
         SELECT DISTINCT
             p.drug_name,
@@ -71,10 +68,10 @@ def build_drug_mapping():
             p.fills
     """)
 
+
 # ---------------------------------------------------------
 # 2. CONNECT FORMULARY DRUG CODES TO OPENFDA LABELS
 # ---------------------------------------------------------
- 
 def build_product_mapping():
   # Match formulary products to FDA labels.
   # NDC is preferred because it identifies a specific product.
@@ -209,7 +206,6 @@ def build_plan_data():
 # ---------------------------------------------------------
 # 4. BUSINESS QUESTION 1: DRUG PLACEMENT
 # ---------------------------------------------------------
- 
 def build_drug_placement():
     save("drug_placement", """
         WITH placement AS (
@@ -255,11 +251,9 @@ def build_drug_placement():
            AND d.generic_name = p.generic_name
     """)
  
- 
 # ---------------------------------------------------------
 # 5. BUSINESS QUESTION 2: DRUG ALTERNATIVES
 # --------------------------------------------------------
- 
 def build_drug_alternatives():
     # Attach active ingredients to each drug's plan placement.
     view("drug_ingredient_placements", """
@@ -385,7 +379,6 @@ def build_drug_alternatives():
 # ---------------------------------------------------------
 # MAIN
 # -------------------------------------------------------
- 
 def report_join(name, left_table, right_table, join_condition):
     left_count = spark.table(left_table).count() 
     matched_count = spark.sql(f"""

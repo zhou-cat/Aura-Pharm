@@ -1,5 +1,4 @@
 """Step 7: save the business-question queries in Athena and run them.
-
     docker exec project-spark-iceberg python jobs/athena_queries.py
 
 The gold tables are already registered in the Glue Data Catalog (Spark writes them through
@@ -7,7 +6,6 @@ Glue's Iceberg REST catalog), so Athena can query them directly. Each query is s
 Athena named query (replaced if it already exists), then run, and its results are printed.
 """
 import time
-
 import boto3
 
 OUTPUT = "s3://warehouse/athena-results/"
@@ -62,14 +60,12 @@ QUERIES = {
 
 athena = boto3.client("athena")
 
-
 def save_query(name, description, sql):
     """Save the query in Athena, replacing an older copy with the same name."""
     for query_id in athena.list_named_queries().get("NamedQueryIds", []):
         if athena.get_named_query(NamedQueryId=query_id)["NamedQuery"]["Name"] == name:
             athena.delete_named_query(NamedQueryId=query_id)
     athena.create_named_query(Name=name, Description=description, Database="gold", QueryString=sql)
-
 
 def run_query(sql):
     """Run the query and return its rows, header first."""
@@ -88,14 +84,12 @@ def run_query(sql):
     rows = athena.get_query_results(QueryExecutionId=query_id)["ResultSet"]["Rows"]
     return [[cell.get("VarCharValue", "") for cell in row["Data"]] for row in rows]
 
-
 def print_table(rows):
     widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
     for n, row in enumerate(rows):
         print("  ".join(value.ljust(width) for value, width in zip(row, widths)))
         if n == 0:
             print("  ".join("-" * width for width in widths))
-
 
 def main():
     for name, (description, sql) in QUERIES.items():

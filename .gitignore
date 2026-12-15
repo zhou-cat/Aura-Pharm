@@ -14,4 +14,6 @@ __pycache__/
 notebooks/Fontenot*.ipynb
 
 # Ignore data files
-data/
+data/mongo/*
+data/postgres/*
+data/s3/*
