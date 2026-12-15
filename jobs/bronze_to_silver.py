@@ -4,34 +4,28 @@
 
 The cleaning rules live in two other files:
     clean_mongo.py   drug labels (MongoDB)
-    clean_other.py   Postgres tables and prescribers (placeholder for now)
+    clean_csv.py   Postgres tables and prescribers
 
 Each silver table is replaced on every run, so this is safe to run again.
 """
 import json
 import boto3
 from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
 
 import clean_mongo
-import clean_other
+import clean_csv
 
 BUCKET = "warehouse"
-PATH = "s3a://warehouse/raw"
-
-# ------------------------------------------------------------------ data types
-# Columns are in the same order as in the raw files. Codes such as ndc and plan_id are
-# STRING because an INT would lose their leading zeros. Money is DECIMAL so it stays exact.
-# The drug label types are in clean_mongo.DRUG_SCHEMA.
 
 spark = SparkSession.builder.appName("bronze-to-silver").getOrCreate()
 spark.sparkContext.setLogLevel("ERROR")
 
-#iterate thru raw folder to go thru all datasets. 
-# raw = keep_newest(spark.read.schema(DRUG_SCHEMA).json("s3a://warehouse/raw/drug_labels/*/")) 
-
-# --------------------------------------------------------------- read and write
 def latest_raw(dataset):
-    """Return (path, row count) of the newest raw folder that has a manifest."""
+    """Helper function used in read_dataset
+    Return (path, row count) of the newest raw folder that has a manifest.
+    ex of return: (s3a://warehouse/raw/prescribers/2026-12-14/, 15000)
+    """
     s3 = boto3.client("s3")
     keys = [
         obj["Key"]
@@ -46,26 +40,49 @@ def latest_raw(dataset):
     return f"s3a://{BUCKET}/{key.removesuffix('_manifest.json')}", manifest["loaded_count"]
 
 
-def check_count(dataset, raw, expected):
-    """Stop if Spark did not read the number of rows that Step 3 saved."""
-    count = raw.count()
-    if count != expected:
-        raise SystemExit(f"{dataset}: manifest says {expected:,} rows but Spark read {count:,}")
+def read_dataset(dataset):
+    """Read raw S3 files based on dataset type."""
+    path, manifest_count = latest_raw(dataset)
 
+    if dataset in ["prescribers", "network"]:
+        s3 = boto3.client("s3")
+        prefix = path.replace(f"s3a://{BUCKET}/", "") #ex: s3a://warehouse/raw/prescribers/2026-12-14/ -> raw/prescribers/2026-12-14/
+         # files will contain full paths like: raw/prescribers/2026-12-14/file1.csv
+        files = [
+            obj["Key"]
+            for page in s3.get_paginator("list_objects_v2").paginate(
+                Bucket=BUCKET, Prefix=prefix
+            )
+            for obj in page.get("Contents", [])
+            if obj["Key"].endswith(".csv")
+        ]
 
-def read_csv(dataset):
-    """Reads the CSV data."""
-    path, expected = latest_raw(dataset)
-    raw = spark.read.option("header", True).option("inferSchema", False).csv(path)
-    check_count(dataset, raw, expected)
-    return raw
+        dfs = {}
+        for file in files:
+            file_path = f"s3a://{BUCKET}/{file}"
+            df = spark.read.option("header", True).option("inferSchema", False).csv(file_path)
+            # Select necessary columns and set columns to their specified data types
+            table = file.split("/")[-1].replace(".csv", "")
+            df = df.select(*clean_csv.CSV_SCHEMAS[table].fieldNames())
+            for field in clean_csv.CSV_SCHEMAS[table].fields:
+                df = df.withColumn(field.name, F.col(field.name).cast(field.dataType))
+            dfs[table] = df # for prescribers it will be prescribers : prescribers.csv
+        
+        # Total rows across all files
+        total_count = sum(df.count() for df in dfs.values())
+        # Check that no records are missing/added when Spark reads from S3
+        if total_count != manifest_count:
+            raise SystemExit(f"{dataset}: manifest says {manifest_count:,} rows but Spark read {total_count:,}")
+        return dfs
 
-def read_json():
-    """Reads the JSON data."""
-    path, expected = latest_raw("drug_labels")
-    raw = spark.read.schema(clean_mongo.DRUG_SCHEMA).json(path)
-    check_count("drug_labels", raw, expected)
-    return raw
+    elif dataset == "drug_labels":
+        raw = spark.read.schema(clean_mongo.DRUG_SCHEMA).json(path) #already filters out needed columns so that each file has the same columns
+        count = raw.count()
+        if count != manifest_count:
+            raise SystemExit(f"{dataset}: manifest says {manifest_count:,} rows but Spark read {count:,}")
+        return raw
+    else:
+        raise ValueError(f"Unknown dataset: {dataset}")
 
 
 def write_silver(df, table):
@@ -73,24 +90,26 @@ def write_silver(df, table):
     df.writeTo(f"silver.{table}").using("iceberg").createOrReplace()
     print(f"[silver] {table}: {spark.table(f'silver.{table}').count():,} rows", flush=True)
 
-
-# ------------------------------------------------------------------- datasets
+# ------------------------------------------------------------------- Cleaning and writing
 def load_json():
-    raw = read_json()
-    labels = clean_mongo.keep_newest(raw)
-    before, after = raw.count(), labels.count()
+    raw = read_dataset("drug_labels")
+    drop_dupes = clean_mongo.keep_newest(raw)
+    before, after = raw.count(), drop_dupes.count()
     print(f"[silver] drug_labels: removed {before - after:,} older label versions", flush=True)
-
-    write_silver(clean_mongo.flatten_labels(labels), "drug_labels")
-    for table, (child, unique_key) in clean_mongo.explode_labels(labels).items():
-        deduped = child.dropDuplicates(unique_key)
-        print(f"[silver] {table}: removed {child.count() - deduped.count():,} duplicates", flush=True)
-        write_silver(deduped, table)
+    cleaned_df = clean_mongo.clean_drugs(drop_dupes)
+    write_silver(cleaned_df, "drug_labels")
 
 
 def load_csv():
-    for dataset in CSV_SCHEMAS:
-        write_silver(clean_other.clean(dataset, read_csv(dataset)), dataset)
+    network_dfs = read_dataset("network")
+    prescriber_df = read_dataset("prescribers")["prescribers"]
+
+    network_dfs = {table:clean_csv.clean_df(df) for table, df in network_dfs.items()}
+    prescriber_df = clean_csv.clean_df(prescriber_df)
+
+    network_df = clean_csv.transform_network(network_dfs)
+    write_silver(network_df, "network")
+    write_silver(prescriber_df, "prescriber")
 
 
 def main():

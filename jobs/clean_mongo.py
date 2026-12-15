@@ -87,8 +87,7 @@ def explode_labels(raw):
         "drug_label_substances": (substances, ["label_id", "substance"]),
     }
 
-def clean_drugs():
-    
+def clean_drugs(raw):
     """Runs all cleaning for the drug_lables dataset"""
     parent = flatten_labels(raw)
     print(f"drug_labels (parent): {parent.count():,} rows")
