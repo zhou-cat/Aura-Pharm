@@ -86,7 +86,7 @@ services:
         /opt/init/01-bootstrap-lake.sh
         python jobs/extract_to_bronze.py
         spark-submit --master "local[4]" --driver-memory 2g jobs/bronze_to_silver.py
-        spark-submit --master "local[4]" --driver-memory 2g jobs/intergraton2.py
+        spark-submit --master "local[4]" --driver-memory 2g jobs/intergraton_to_gold.py
         spark-submit --master "local[4]" --driver-memory 2g jobs/validate.py
         python jobs/athena_queries.py
         echo "[pipeline] done"
